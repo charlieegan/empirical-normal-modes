@@ -46,16 +46,15 @@ def imshow_diverging(ax, data):
     return ax.imshow(data, cmap=DIVERGING_CMAP, vmin=-vmax, vmax=vmax)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-IDL_SAV_PATH = os.path.join(HERE, "idl_output_2010022218.sav")
-PYTHON_NPZ_PATH = os.path.join(HERE, "python_output_2010012218.npz")
+IDL_SAV_PATH = os.path.join(HERE, "idl_output_lc1.sav")
+PYTHON_NPZ_PATH = os.path.join(HERE, "python_output_lc1.npz")
 
 P00 = 1.0e5   # Pa, IDL normalises ps (and p) by p00
 RADEA = 6371299.0
 
-plot_figs = False # control whether or not to plot figures comparing outputs
+plot_figs = True # control whether or not to plot figures comparing outputs
 
-
-def compare(name, idl_arr, py_arr, rtol=1e-3, atol=0):
+def compare(name, idl_arr, py_arr, rtol=1e-10, atol=0):
     if idl_arr is None:
         print(f"[{name}] SKIPPED -- not found in IDL output")
         return
@@ -106,7 +105,7 @@ for var_name in derived_var_names:
     
     idl_var = idl[str.lower(var_name)].copy() if str.lower(var_name) in idl else None
     py_var = py[var_name][0] if var_name in py.files else None
-    compare(var_name, idl_var, py_var, atol=0)
+    compare(var_name, idl_var, py_var, atol=0, rtol=1e-4)
 
     if plot_figs:
 
@@ -131,4 +130,7 @@ for var_name in derived_var_names:
         if var_name == 'r':
             for axi in ax:
                 axi.set_yscale('log')
-    
+                
+        for axk in ax:
+            axk.set_xlabel('Latitude')
+            axk.set_ylabel('theta')
