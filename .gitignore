@@ -1,0 +1,20 @@
+# Python / build artefacts
+__pycache__/
+*.py[co]
+*.egg-info/
+build/
+*.so
+
+# Generated figures and run output
+figures/
+figures_scripts/**/output/
+
+# Large test data and test outputs (regenerate locally; see tests/)
+tests/**/*.sav
+*.npz
+tests/io/legacy_input.nc
+tests/*.nc
+tests/**/otbgs_*.nc
+tests/**/mass_circ_*.nc
+tests/**/figs/
+tests/**/*.log
