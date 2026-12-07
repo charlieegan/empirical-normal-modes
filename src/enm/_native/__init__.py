@@ -45,3 +45,13 @@ def _configure_signatures(lib):
         ctypes.c_float,  # fill_value
     ]
     lib.enm_interp_theta_levels.restype = None
+
+    if hasattr(lib, 'enm_sorted_theta_bins'):  # absent from libraries built before it was added
+        f64p = ctypes.POINTER(ctypes.c_double)
+        lib.enm_sorted_theta_bins.argtypes = [
+            f64p, f64p, f64p,                              # th, p, vars
+            ctypes.c_long, ctypes.c_long, ctypes.c_long,   # nlev, ncols, nvars
+            f64p, ctypes.c_long,                           # edges, nbin
+            f64p, f64p,                                    # dp, vdp
+        ]
+        lib.enm_sorted_theta_bins.restype = None

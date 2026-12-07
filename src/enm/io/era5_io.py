@@ -6,13 +6,22 @@ import xarray as xr
 import numpy as np
 import os
 
+from .. import physical_params as _physical_params
+
 def download_ERA5_model_level_data_and_get_pressure_and_theta(dtime=None,output_path=None,
-                                                              kappa=2./7.,p00=101325.,
+                                                              physical_params=None,
+                                                              kappa=None,p00=None,
                                                               coeff_output_filename='era5_l137_coefficients.npz'):
-    
+    '''physical_params - dictionary of physical constants (see enm.physical_params; defaults if
+                         None). kappa and p00 define potential temperature; kappa and p00 given
+                         here override physical_params. The dictionary is stored in the
+                         returned interior dataset's attributes, from where
+                         apply_isentropic_interpolation picks it up.'''
     _download_ERA5_model_level_data(dtime=dtime,output_path=output_path)
     _save_ERA5_model_level_coefficients(output_path=output_path,output_filename=coeff_output_filename)
-    ds_interior, ds_surface = _get_model_level_pressure_and_potential_temp(dtime=dtime,output_path=output_path,kappa=kappa,p00=p00)
+    ds_interior, ds_surface = _get_model_level_pressure_and_potential_temp(dtime=dtime,output_path=output_path,
+                                                                           physical_params=physical_params,
+                                                                           kappa=kappa,p00=p00)
     
     return ds_interior, ds_surface
 
@@ -137,7 +146,8 @@ def _save_ERA5_model_level_coefficients(output_path=None,output_filename='era5_l
         if os.path.exists(temp_grib):
             os.remove(temp_grib)
         
-def _get_model_level_pressure_and_potential_temp(dtime=None,output_path=None,kappa=2./7.,p00=101325.):
+def _get_model_level_pressure_and_potential_temp(dtime=None,output_path=None,physical_params=None,
+                                                 kappa=None,p00=None):
     '''Function recovers pressure and potential temperature on model levels using surface pressure,
     model level coefficients A and B, and model level temperature. Potential temperature is defined as
     
@@ -159,11 +169,21 @@ def _get_model_level_pressure_and_potential_temp(dtime=None,output_path=None,kap
         filename_interior = f'ERA5_interior_{dtime_str}.nc'
         filename_surface = f'ERA5_surface_{dtime_str}.nc'
         
+    params = _physical_params.get_physical_params(physical_params, kappa=kappa, p00=p00)
+    kappa, p00 = params['kappa'], params['p00']
+
     ds_interior = xr.open_dataset(output_path+filename_interior)
     
     if 'p' in ds_interior.data_vars and 'theta' in ds_interior.data_vars:
         print('Pressure and potential temperature already computed. Skipping computation.')
-        return
+        stored = _physical_params.from_attrs(ds_interior.attrs)
+        if stored is None:
+            raise ValueError(f'{output_path+filename_interior} has theta but no record of the p00 '
+                             'and kappa it was computed with; delete p and theta from it (or the '
+                             'file) to recompute them with physical_params.')
+        _physical_params.check_consistent(params, stored, 'physical_params', filename_interior)
+        ds_surface = xr.open_dataset(output_path+filename_surface)
+        return ds_interior, ds_surface
         
     ################# Get pressure on model levels #######################
     # Load coefficients that define model levels from surface pressure
@@ -212,6 +232,8 @@ def _get_model_level_pressure_and_potential_temp(dtime=None,output_path=None,kap
             dims=ds_interior['t'].dims
         )
     ds_interior['theta'].attrs = {'units': 'K', 'long_name': 'Potential temperature'}
+    ds_interior.attrs.update(_physical_params.to_attrs(params)) # constants theta was computed with
+    ds_interior.load()
     os.remove(output_path+filename_interior)
     ds_interior.to_netcdf(output_path+filename_interior)
 
