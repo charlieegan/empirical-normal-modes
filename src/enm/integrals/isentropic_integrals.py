@@ -103,7 +103,7 @@ for _hem, _pole in (('nh', 'north'), ('sh', 'south')):
         'units': PV_UNITS, 'long_name': f'PV cut q_c ({_pole} pole), as PV magnitude'}
 
 
-def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, qc_smooth=3.):
+def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, qc_smooth=3., cut=True):
     '''
     Background-state input (full sphere) from apply_isentropic_interpolation's output (ds_der),
     by the method in the module docstring.
@@ -120,6 +120,8 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
     n_bins : number of equal-mass PV bins for each pole on each level (at least 2).
     qc_bottom : the PV cut (SI) on isentropes that are underground across the hemisphere.
     qc_smooth : width, in levels, of the Gaussian smoothing of log q_area in the cut.
+    cut : apply the PV cut (default). If False, q_c is infinite: the n_bins equal-mass contours
+          span each level's whole PV range and no air is cut (pvcap_* are then inf).
 
     Returns
     -------
@@ -165,8 +167,11 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
         r, zeta, q, thetalb = (inp[v][t] for v in ('r', 'zeta', 'q', 'thetalb'))
         q_area = _q_area_single_time(r, q, thetalb, thlev, thlevh, lats)
         f_cov = _ground_coverage(thetalb, thlev, lats)
-        qc = {hem: get_smooth_pvcut(q_area[hem], f_cov[hem], qc_bottom=qc_bottom,
-                                    qc_smooth=qc_smooth) for hem in ('nh', 'sh')}
+        if cut:
+            qc = {hem: get_smooth_pvcut(q_area[hem], f_cov[hem], qc_bottom=qc_bottom,
+                                        qc_smooth=qc_smooth) for hem in ('nh', 'sh')}
+        else:
+            qc = {hem: np.full(nth, np.inf) for hem in ('nh', 'sh')}
         pvlev2d, nb = _equal_mass_levels(r, q, thetalb, thlev, thlevh, lats, qc['nh'], qc['sh'],
                                          n_bins)
         res = _integrals_single_time(r, zeta, q, thetalb, thlev, thlevh, lats, pvlev2d,
@@ -187,7 +192,8 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
         _store_and_check(out, res, inp, t)
 
     ds_out = _to_dataset(inp, out, names3, names2, pvlev,
-                         attrs={'n_bins': n_bins, 'qc_bottom': qc_bottom, 'qc_smooth': qc_smooth})
+                         attrs={'n_bins': n_bins, 'qc_bottom': qc_bottom, 'qc_smooth': qc_smooth,
+                                'cut': int(bool(cut))})
     ds_out['pvlev'].attrs = dict(PVLEV_INDEX_ATTRS)
     return ds_out
 

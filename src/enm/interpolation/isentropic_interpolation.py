@@ -14,7 +14,8 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
                                         a=None,Omega=None,g=None,kappa=None,rdgas=None,p00=None,
                                         zs=0.,
                                         nbound=1,mband=2,mumod=0.76,thref=380.,nlat_active=None,mode=None,
-                                        lmovelb=False,method='sorted',polar_modification=False):
+                                        lmovelb=False,method='sorted',polar_modification=False,
+                                        surface_layer=True,thlev=None):
     '''
     Interpolate model-level data onto isentropic levels and compute isentropic vorticity (zeta),
     isentropic density (r) and modified (Lait) PV (q). Translated directly from the IDL code
@@ -59,6 +60,14 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
     polar_modification : apply the IDL's polar lower-troposphere modification (_modify_r_q) before
                          computing PV (legacy; default False). If False, q = zeta/(lait2pv*r) from
                          the unmodified fields.
+    surface_layer : method='sorted' only (ignored by 'montgomery'). If True (default), the air between the
+                    lowest model full level and the surface (p_s = exp(lnsp) from ds_surf) is included as a
+                    well-mixed layer with the theta, u and v of the lowest model level: a level is added at
+                    p_s carrying the lowest level's values, so that plb = p_s and the column mass is that of the
+                    data. If False, the columns end at the lowest full level (plb = its pressure) and that layer
+                    is left out (about 1.4% of the mass on the IGCM's 30 sigma levels, 0.1% for ERA5's 60).
+    thlev : theta levels (K, increasing) to interpolate onto. None (default): the standard levels for
+            exp_type (IGCM: 244-400 K every 2 K; ERA5: see _get_era5_theta_levels).
     See apply_isentropic_interpolation for the remaining parameters.
 
     Output q, zeta, r and the boundary fields (thetalb, plb, ptop, mbot) are all full nlat in the
@@ -82,7 +91,12 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
         raise ValueError("method='sorted' requires nbound=1 and lmovelb=False")
 
     # get theta levels onto which to interpolate model-level data
-    thlev = _get_theta_levels(exp_type=exp_type,kappa=kappa)
+    if thlev is None:
+        thlev = _get_theta_levels(exp_type=exp_type,kappa=kappa)
+    else:
+        thlev = np.asarray(thlev,dtype=np.float64)
+        if thlev.ndim != 1 or len(thlev) < 3 or np.any(np.diff(thlev) <= 0):
+            raise ValueError('thlev must be a 1-D, strictly increasing array of at least 3 levels')
     nth = len(thlev)
     thlevh = _get_half_levels(thlev)
     lait2pv = _get_lait2pv(thlev,thref=thref,exp_type=exp_type)
@@ -97,7 +111,11 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
     nthlim, topminth = _get_top_theta_limit(theta_ml,thlevh)
 
     if method == 'sorted':
-        S = _sorted_fields(theta_ml,p_ml,ds_int['u'].values,ds_int['v'].values,lats,
+        u_ml, v_ml = ds_int['u'].values, ds_int['v'].values
+        if surface_layer:
+            theta_ml, p_ml, u_ml, v_ml = _add_surface_layer(theta_ml,p_ml,u_ml,v_ml,
+                                                            np.exp(ds_surf['lnsp'].values[:,0]))
+        S = _sorted_fields(theta_ml,p_ml,u_ml,v_ml,lats,
                            ds_int.longitude.values,thlev,thlevh,a=a,Omega=Omega,g=g)
         thetalb, plb, ptop, mbot, r, zeta, utermarr, vtermarr = (S[k] for k in
             ('thetalb','plb','ptop','mbot','r','zeta','utermarr','vtermarr'))
@@ -608,6 +626,19 @@ def _set_bottom_density(r,mbot,minband,thlevh,thetalb,plb,ptop,cols,g=9.80665):
 ########################################################################
 # Functions for method='sorted': finite-volume density and winds from columns sorted by theta
 
+def _add_surface_layer(theta,p,u,v,ps):
+    '''
+    Add a level at the surface pressure ps (time, lat, lon) at the bottom of the columns (time, model_level,
+    lat, lon; either level order in p), with the theta, u and v of the lowest model level, so that the air
+    between that level and the surface is a well-mixed layer. Where ps is below the lowest level's pressure
+    the new level is put at that pressure (a layer of zero thickness).
+    '''
+    bottom_last = np.nanmean(p[:,-1]) > np.nanmean(p[:,0])
+    ib = -1 if bottom_last else 0
+    p_s = np.maximum(np.asarray(ps,dtype=p.dtype),p[:,ib])[:,None]
+    add = lambda x,new: np.concatenate([x,new],axis=1) if bottom_last else np.concatenate([new,x],axis=1)
+    return add(theta,theta[:,[ib]]), add(p,p_s), add(u,u[:,[ib]]), add(v,v[:,[ib]])
+
 def _sorted_fields(theta,p,u,v,lats,lons,thlev,thlevh,a,Omega,g=9.80665):
     '''
     Isentropic density, winds and vorticity from the model columns sorted by theta.
@@ -620,8 +651,9 @@ def _sorted_fields(theta,p,u,v,lats,lons,thlev,thlevh,a,Omega,g=9.80665):
     so that r > 0 wherever there is air and the column's mass and momentum are conserved exactly.
     The winds are computed in each grid column and differenced on theta levels (_vorticity_on_theta).
 
-    Lower boundary: the coldest theta in the column, thetalb, and the pressure of the lowest model
-    level, plb. As elsewhere the lowest level mbot is the first with thlev >= thetalb, and its
+    Lower boundary: the coldest theta in the column, thetalb, and the highest pressure of the column,
+    plb (the surface pressure if a surface level was added with _add_surface_layer, else the lowest
+    model level). As elsewhere the lowest level mbot is the first with thlev >= thetalb, and its
     bin runs from thetalb to thlevh[mbot+1]; it therefore includes the air below thlevh[mbot] when
     thetalb lies in the upper half of the bin below. The mass of air above thlevh[-1] is ptop/g.
     Levels with no air (below mbot, or above the top of the data) are NaN.
