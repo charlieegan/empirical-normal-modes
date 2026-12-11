@@ -198,12 +198,13 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
         )  # (time,theta,nlat-1,lon)
 
         lons = np.deg2rad(ds_int.longitude.values)
+        _, lon_period = _periodic_longitude_domain(ds_int.longitude.values)  # full circle or a periodic sector
         V_valid = ~np.isnan(V_interp['V'])
         V_filled = np.where(V_valid, V_interp['V'], 0.0)
         dVdl_pair_valid = V_valid & np.roll(V_valid, shift=1, axis=-1)  # wraps in longitude, like the prepend below
         dVdl = np.where(
             dVdl_pair_valid,
-            np.diff(V_filled, axis=-1, prepend=V_filled[:,:,:,-1:]) / np.diff(lons, prepend=lons[-1:]-2*np.pi),
+            np.diff(V_filled, axis=-1, prepend=V_filled[:,:,:,-1:]) / np.diff(lons, prepend=lons[-1:]-lon_period),
             0.0,
         )
         dVdl = dVdl[...,:-1,:] # match dUdmu's row range (0..nlat-2); the last row is never computed (see above)
@@ -701,6 +702,29 @@ def _sorted_fields(theta,p,u,v,lats,lons,thlev,thlevh,a,Omega,g=9.80665):
     return {'thetalb':thetalb, 'plb':plb, 'ptop':ptop, 'mbot':mbot, 'r':r, 'u':u_th, 'v':v_th,
             'zeta':zeta, 'utermarr':uterm, 'vtermarr':vterm}
 
+def _periodic_longitude_domain(lons):
+    '''
+    Spacing dlambda and period P = nlon*dlambda (radians) of equally spaced, periodic longitudes (degrees).
+
+    P is the full circle (2*pi) for global data. A smaller P is allowed when the data are one sector of a
+    flow that repeats around the circle, i.e. when 2*pi/P is an integer: derivatives in longitude then
+    use the true spacing and wrap round the sector. (Area weights are unaffected: they are fractions of
+    the full circle per column, so a periodic sector is weighted as if repeated round the circle.)
+    The longitudes themselves must be correct -- dataset-specific readers are responsible for that.
+    '''
+    lons = np.deg2rad(np.asarray(lons,dtype=np.float64))
+    dlon = np.diff(lons)
+    if not np.allclose(dlon,dlon[0]):
+        raise ValueError('longitudes must be equally spaced')
+    dlon = abs(dlon[0])
+    period = dlon*len(lons)
+    nrep = 2*np.pi/period
+    if not np.isclose(nrep,round(nrep)) or round(nrep) < 1:
+        raise ValueError(f'longitudes span {np.rad2deg(period):g} degrees, which does not divide the circle')
+    if round(nrep) == 1:
+        period = 2*np.pi
+    return dlon, period
+
 def _vorticity_on_theta(u,v,lats,lons,a,Omega):
     '''
     Absolute vorticity on theta levels from winds on the (lat, lon) grid, NaN where there is no air:
@@ -712,16 +736,14 @@ def _vorticity_on_theta(u,v,lats,lons,a,Omega):
     there is no air, and with the integrals' area weights (cell width in mu between the mid-points)
     interior faces cancel in area sums. All rows are computed.
 
-    lats must run north to south and cover the sphere; lons must be periodic and equally spaced.
+    lats must run north to south and cover the sphere; lons must be equally spaced and the data
+    periodic over nlon*dlambda, which may be the full circle or a sector of a zonally periodic flow
+    (see _periodic_longitude_domain). dV/dlambda uses the true spacing of the coordinates.
     '''
     lats = np.asarray(lats,dtype=np.float64)
-    lons = np.deg2rad(np.asarray(lons,dtype=np.float64))
     if np.any(np.diff(lats) >= 0) or lats[-1] >= 0:
         raise ValueError('latitudes must run north to south and cover both hemispheres')
-    dlon = np.diff(lons)
-    if not (np.allclose(dlon,dlon[0]) and np.isclose(abs(dlon[0])*len(lons),2*np.pi)):
-        raise ValueError('longitudes must be equally spaced and periodic')
-    dlon = dlon[0]
+    dlon, _ = _periodic_longitude_domain(lons)
     coslat = np.cos(np.deg2rad(lats))
     mu = np.sin(np.deg2rad(lats))
     air = np.isfinite(u)

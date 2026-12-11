@@ -38,6 +38,11 @@ def _get_box_area(lats, nlon):
     with the area of the whole (non-existent) southern hemisphere instead of a thin strip down to
     the equator.
 
+    The longitude weight is 2*pi/nlon whatever longitudes the data span: each column is weighted as
+    its share of the full circle. For data holding one sector of a zonally periodic flow (e.g. the
+    IGCM life cycles, enm.io.igcm_lifecycles) this is the sector integral scaled up to the whole
+    circle -- as the IDL does ("do not divide by moct for global weighting").
+
     lats : (nlat,) degrees, north to south.
     '''
     mu = np.sin(np.deg2rad(lats))

@@ -19,6 +19,9 @@ DATA_PATH = f"/storage/research/diamet/swrmethn/inv3/tradv/LC/lc1out{date}"
 OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"python_output_lc1.npz")
 
 if __name__ == "__main__":
+    # Generic read_tradv on purpose (longitudes 0-358): the IDL reference was run with ldatasrc=1, i.e. moct=1, so it
+    # also treats the stored 60-degree LC wavelength as the full circle. For physically correct LC longitudes use
+    # enm.io.read_lc_tradv (see enm.io.igcm_lifecycles).
     ds = read_tradv(HEAD_PATH, DATA_PATH, date=date)
     ds_int, ds_surf = to_current_repo_format(ds)
 
