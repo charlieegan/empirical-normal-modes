@@ -114,8 +114,7 @@ except Exception:
     print('--- retrying with small seeds merged', flush=True)
     dl, solv, nm = solve(northern_half(full), merge=True)
 print(f'OT converged in {len(solv.runstats["maxerr"])} its; small seeds merged: {nm}', flush=True)
-mlm = atmosphere_bgs.PostProcessor(solv, dl.bscirc, dl.pvlevs, dl.thlevs, dl.data_dict['pvmaxth'],
-                                   eps=1e-3, nb_type='Lag_cell_8', res=[256, 256])
+mlm = atmosphere_bgs.PostProcessor(solv, dl.bscirc, dl.pvlevs, dl.thlevs, dl.data_dict['pvmaxth'], res=[256, 256])
 data_dict = atmosphere_bgs.data_io.get_mlm_data_dict(mlm)
 ds_out = atmosphere_bgs.data_io.save_bgs_to_netCDF(data_dict, experiment_type=f'ERA5_{tag}_NH_MLM')
 ds_out.attrs.update(small_seeds_merged=nm, n_seeds=len(dl.tmn))
