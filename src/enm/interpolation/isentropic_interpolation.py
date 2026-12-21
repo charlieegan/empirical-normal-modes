@@ -15,7 +15,7 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
                                         zs=0.,
                                         nbound=1,mband=2,mumod=0.76,thref=380.,nlat_active=None,mode=None,
                                         lmovelb=False,method='sorted',polar_modification=False,
-                                        surface_layer=True,thlev=None):
+                                        surface_layer=True,thlev=None,vertical=None,n_sub=32):
     '''
     Interpolate model-level data onto isentropic levels and compute isentropic vorticity (zeta),
     isentropic density (r) and modified (Lait) PV (q). Translated directly from the IDL code
@@ -68,6 +68,16 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
                     is left out (about 1.4% of the mass on the IGCM's 30 sigma levels, 0.1% for ERA5's 60).
     thlev : theta levels (K, increasing) to interpolate onto. None (default): the standard levels for
             exp_type (IGCM: 244-400 K every 2 K; ERA5: see _get_era5_theta_levels).
+    vertical : method='sorted' only. How theta varies between model levels. None (default): 'pchip' for
+               method='sorted'; 'montgomery' always works on the model levels.
+               'linear' : theta, u and v linear in pressure. The isentropic density then steps wherever a
+                   theta level crosses a model level (where d theta/dp is discontinuous), and so does PV.
+               'pchip' : ln(theta) a monotone cubic (PCHIP) in ln(p), so that the density is continuous and exact for
+                   layers of constant lapse rate; u and v linear in ln(p). Done by adding n_sub-1 levels in
+                   every model layer (_refine_columns) before the columns are sorted. With linear theta,
+                   coarse model levels (e.g. the IGCM's 30) put spurious PV maxima at the theta levels that
+                   cross model levels, which the rearrangement turns into excess westerlies near 60N.
+    n_sub : number of sublayers per model layer for vertical='pchip'.
     See apply_isentropic_interpolation for the remaining parameters.
 
     Output q, zeta, r and the boundary fields (thetalb, plb, ptop, mbot) are all full nlat in the
@@ -89,6 +99,13 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
         raise ValueError(f"method must be 'montgomery' or 'sorted', not {method!r}")
     if method == 'sorted' and (nbound != 1 or lmovelb):
         raise ValueError("method='sorted' requires nbound=1 and lmovelb=False")
+
+    if vertical is None:
+        vertical = 'pchip' if method == 'sorted' else 'linear'
+    if vertical not in ('linear','pchip'):
+        raise ValueError(f"vertical must be 'linear' or 'pchip', not {vertical!r}")
+    if vertical == 'pchip' and method != 'sorted':
+        raise ValueError("vertical='pchip' requires method='sorted'")
 
     # get theta levels onto which to interpolate model-level data
     if thlev is None:
@@ -112,6 +129,8 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
 
     if method == 'sorted':
         u_ml, v_ml = ds_int['u'].values, ds_int['v'].values
+        if vertical == 'pchip': # before the surface layer is added: that layer is well mixed
+            theta_ml, p_ml, u_ml, v_ml = _refine_columns(theta_ml,p_ml,u_ml,v_ml,n_sub)
         if surface_layer:
             theta_ml, p_ml, u_ml, v_ml = _add_surface_layer(theta_ml,p_ml,u_ml,v_ml,
                                                             np.exp(ds_surf['lnsp'].values[:,0]))
@@ -366,6 +385,11 @@ def apply_isentropic_interpolation(ds_int,ds_surf,
         },
         attrs=_physical_params.to_attrs(params), # physical constants, passed on to the integrals
     )
+
+    if method == 'sorted':
+        ds_der.attrs.update(vertical_interpolation=vertical)
+        if vertical == 'pchip':
+            ds_der.attrs.update(n_sub=int(n_sub))
 
     if mode == 'testing':
         return vars_dict, ds_der
@@ -639,6 +663,55 @@ def _add_surface_layer(theta,p,u,v,ps):
     p_s = np.maximum(np.asarray(ps,dtype=p.dtype),p[:,ib])[:,None]
     add = lambda x,new: np.concatenate([x,new],axis=1) if bottom_last else np.concatenate([new,x],axis=1)
     return add(theta,theta[:,[ib]]), add(p,p_s), add(u,u[:,[ib]]), add(v,v[:,[ib]])
+
+def _pchip_slopes(x,y):
+    '''
+    Derivatives dy/dx at the nodes of the monotone cubic (PCHIP; Fritsch & Butland 1984, the formulas of
+    scipy.interpolate.PchipInterpolator) along axis 1, for nodes x that differ from column to column.
+    '''
+    h = np.diff(x,axis=1)
+    m = np.diff(y,axis=1)/h
+    d = np.zeros_like(y)
+    w1, w2 = 2*h[:,1:]+h[:,:-1], h[:,1:]+2*h[:,:-1]
+    with np.errstate(divide='ignore',invalid='ignore'):
+        inner = (w1+w2)/(w1/m[:,:-1]+w2/m[:,1:])
+    d[:,1:-1] = np.where(m[:,:-1]*m[:,1:] > 0.,inner,0.)
+    def end(h0,h1,m0,m1): # one-sided three-point estimate, limited to preserve the shape
+        e = ((2*h0+h1)*m0-h0*m1)/(h0+h1)
+        e = np.where(np.sign(e) != np.sign(m0),0.,e)
+        return np.where((np.sign(m0) != np.sign(m1)) & (np.abs(e) > 3*np.abs(m0)),3*m0,e)
+    d[:,0] = end(h[:,0],h[:,1],m[:,0],m[:,1])
+    d[:,-1] = end(h[:,-1],h[:,-2],m[:,-1],m[:,-2])
+    return d
+
+def _refine_columns(theta,p,u,v,n_sub):
+    '''
+    Add n_sub-1 levels inside every model layer, equally spaced in ln(p): ln(theta) from the monotone cubic in ln(p)
+    through the model levels, u and v linear in ln(p). The model levels themselves are kept unchanged.
+    theta, p, u, v : (time, model_level, lat, lon), pressure monotonic in either level order (which is kept).
+    '''
+    n_sub = int(n_sub)
+    if n_sub < 1:
+        raise ValueError('n_sub must be at least 1')
+    theta, p, u, v = (np.asarray(x,dtype=np.float64) for x in (theta,p,u,v))
+    x, y = np.log(p), np.log(theta)
+    h = np.diff(x,axis=1)
+    if not ((h > 0).all() or (h < 0).all()):
+        raise ValueError("vertical='pchip' needs pressure strictly monotonic with model level")
+    d = _pchip_slopes(x,y)
+    nlay = p.shape[1]-1
+    out = [np.empty((p.shape[0],nlay*n_sub+1)+p.shape[2:]) for _ in range(4)]
+    for o,f in zip(out,(theta,p,u,v)):
+        o[:,::n_sub] = f
+    for k in range(1,n_sub):
+        t = k/n_sub
+        y_k = ((1+2*t)*(1-t)**2*y[:,:-1] + t*(1-t)**2*h*d[:,:-1]
+               + t**2*(3-2*t)*y[:,1:] - t**2*(1-t)*h*d[:,1:])
+        out[0][:,k::n_sub] = np.exp(y_k)
+        out[1][:,k::n_sub] = np.exp(x[:,:-1]+t*h)
+        for o,f in zip(out[2:],(u,v)):
+            o[:,k::n_sub] = (1-t)*f[:,:-1]+t*f[:,1:]
+    return out
 
 def _sorted_fields(theta,p,u,v,lats,lons,thlev,thlevh,a,Omega,g=9.80665):
     '''
