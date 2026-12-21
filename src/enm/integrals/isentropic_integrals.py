@@ -8,7 +8,8 @@ The default method, applied to the output of apply_isentropic_interpolation (who
 method='sorted', with no polar modification), on every isentropic level and for each pole:
 
   1. PV contours. n_bins contours between PV 0 and the cut q_c, chosen so that the bins hold
-     equal mass (to within one grid cell; _equal_mass_contours). Where little of the level's
+     equal mass (to within one grid cell; _equal_mass_contours). By default n_bins is the number of
+     latitudes of the data in one hemisphere. Where little of the level's
      positive-PV air lies below q_c, fewer bins are used -- about 1/n_bins of that mass each, at
      least one -- and the contours beyond are empty. The pvlev coordinate is then a signed contour
      index (-n_bins .. n_bins); the contour PVs are returned as pvlev_th.
@@ -20,6 +21,10 @@ method='sorted', with no polar modification), on every isentropic level and for 
   3. The air beyond q_c keeps its mass and is given the circulation of uniform PV q_c; the excess
      circulation goes to the region between PV 0 and the first contour (_cut_at_contour). Mass and
      circulation are conserved on every level.
+
+With low_pv='hemisphere' the contours next to PV 0 are then changed as in the IDL code
+(_low_pv_hemisphere), so that the PV-0 contour is the equator rather than the edge of the
+positive-PV air. By default (low_pv='contours') they are the integrals over q > c, like the others.
 
 Every integral covers the whole sphere: for each contour c the integrals are taken over the points
 with q > c, the lowest entry being the whole finite-PV layer, and the south-pole contours (q <= -c)
@@ -103,7 +108,8 @@ for _hem, _pole in (('nh', 'north'), ('sh', 'south')):
         'units': PV_UNITS, 'long_name': f'PV cut q_c ({_pole} pole), as PV magnitude'}
 
 
-def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, qc_smooth=3., cut=True):
+def get_bgs_input(ds_der, physical_params=None, n_bins=None, qc_bottom=QC_BOTTOM, qc_smooth=3., cut=True,
+                  pvlevs=None, low_pv='contours'):
     '''
     Background-state input (full sphere) from apply_isentropic_interpolation's output (ds_der),
     by the method in the module docstring.
@@ -117,11 +123,24 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
                       stored in ds_der.attrs by apply_isentropic_interpolation is used, or else the
                       defaults; if given, it must agree with ds_der's. Uses a, Omega and g; stored
                       in the output's attrs for atmosphere_bgs.DataLoader.
-    n_bins : number of equal-mass PV bins for each pole on each level (at least 2).
+    n_bins : number of equal-mass PV bins for each pole on each level (at least 2). Default (None):
+             the number of latitudes of the data in one hemisphere, without the equator (the larger
+             of the two hemispheres' numbers, if they differ).
     qc_bottom : the PV cut (SI) on isentropes that are underground across the hemisphere.
     qc_smooth : width, in levels, of the Gaussian smoothing of log q_area in the cut.
     cut : apply the PV cut (default). If False, q_c is infinite: the n_bins equal-mass contours
           span each level's whole PV range and no air is cut (pvcap_* are then inf).
+    pvlevs : optional fixed PV contours (SI, Lait-modified, ascending from 0), used on every level
+             and, with the sign changed, for the south pole, in place of the equal-mass ones (n_bins
+             is then len(pvlevs) - 1). Needs cut=False. Contours at or beyond a level's PV extreme
+             are empty: their pvlev_th is NaN and n_bins_* counts the others.
+    low_pv : the contours next to PV 0. 'contours' (default): the integrals over q > c, as for all
+             the others. 'hemisphere': as in the IDL code, on every level that is above the ground
+             everywhere, the PV-0 contour gets the area, mass and circulation of the whole northern
+             hemisphere (so the circulation gives the zonal-mean wind at the equator), and the
+             contours of either pole that enclose more circulation than the pole's hemisphere are
+             given the values of the first one that does not (_low_pv_hemisphere). The PV values
+             of the contours (pvlev_th) are unchanged.
 
     Returns
     -------
@@ -152,6 +171,17 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
     inp = _read_inputs(ds_der, physical_params)
     thlev, thlevh, lats = inp['thlev'], inp['thlevh'], inp['lats']
     nth = len(thlev)
+    if pvlevs is not None:
+        pvlevs = np.asarray(pvlevs, dtype=np.float64)
+        if cut:
+            raise ValueError('fixed PV contours (pvlevs) need cut=False')
+        if pvlevs.ndim != 1 or pvlevs[0] != 0. or np.any(np.diff(pvlevs) <= 0.):
+            raise ValueError('pvlevs must be a vector ascending strictly from 0')
+        n_bins = len(pvlevs) - 1
+    elif n_bins is None:
+        n_bins = max(np.sum(lats > 0.), np.sum(lats < 0.))
+    if low_pv not in ('contours', 'hemisphere'):
+        raise ValueError(f"low_pv must be 'contours' or 'hemisphere', not {low_pv!r}")
     n_bins = int(n_bins)
     if n_bins < 2:
         raise ValueError('n_bins must be at least 2')
@@ -172,12 +202,17 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
                                         qc_smooth=qc_smooth) for hem in ('nh', 'sh')}
         else:
             qc = {hem: np.full(nth, np.inf) for hem in ('nh', 'sh')}
-        pvlev2d, nb = _equal_mass_levels(r, q, thetalb, thlev, thlevh, lats, qc['nh'], qc['sh'],
-                                         n_bins)
+        if pvlevs is None:
+            pvlev2d, nb = _equal_mass_levels(r, q, thetalb, thlev, thlevh, lats, qc['nh'],
+                                             qc['sh'], n_bins)
+        else:
+            pvlev2d, nb = _fixed_levels(q, pvlevs)
         res = _integrals_single_time(r, zeta, q, thetalb, thlev, thlevh, lats, pvlev2d,
                                      a=inp['a'])
         _cut_both_hemispheres(res, pvlev2d, inp['lait2pv'], qc['nh'], qc['sh'], nb['nh'],
                               nb['sh'], Omega=inp['Omega'])
+        if low_pv == 'hemisphere':
+            _low_pv_hemisphere(res, r, zeta, q, thetalb, thlev, thlevh, lats)
         _set_bottom_entry_whole_layer(res)
         for hem in ('nh', 'sh'):
             res['q_area_' + hem] = q_area[hem]
@@ -193,7 +228,8 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=40, qc_bottom=QC_BOTTOM, 
 
     ds_out = _to_dataset(inp, out, names3, names2, pvlev,
                          attrs={'n_bins': n_bins, 'qc_bottom': qc_bottom, 'qc_smooth': qc_smooth,
-                                'cut': int(bool(cut))})
+                                'cut': int(bool(cut)), 'low_pv': low_pv,
+                                **({} if pvlevs is None else {'pv_contours': 'fixed'})})
     ds_out['pvlev'].attrs = dict(PVLEV_INDEX_ATTRS)
     return ds_out
 
@@ -402,6 +438,48 @@ def _set_bottom_entry_whole_layer(res):
         res['bs' + v][0] = res['qtot_' + v]
 
 
+def _low_pv_hemisphere(res, r, zeta, q, thetalb, thlev, thlevh, lats):
+    '''
+    The IDL's treatment of the contours next to PV 0 (enm.legacy.isentropic_integrals_idl,
+    "circulation-exceeds-hemispheric-value correction"), for both poles, in place, after the cut.
+
+    Air with q < 0 north of the equator (and q > 0 south of it) makes the circulation of the region
+    q > c exceed that of the northern hemisphere, C_NH, for small |c|. On every level above the
+    ground everywhere:
+      - the contours c > 0 with circulation >= C_NH get the area, mass and circulation of the first
+        contour (ascending c) below it;
+      - likewise the contours c < 0: there the south-pole region q <= c, the complement of q > c,
+        holds more (negative) circulation than the southern hemisphere;
+      - the contour c = 0 gets the integrals over the northern hemisphere (a row on the equator
+        counts half), so that its complement is the southern hemisphere.
+    Unlike in the IDL, a contour must also enclose no more area and mass than the hemisphere (else the
+    area and mass could decrease from one contour to the next one out, i.e. a bin of negative mass).
+    Levels that reach the ground, where a hemisphere is only partly covered, are left as they are.
+    '''
+    i0 = (len(res['bsmass']) - 1) // 2
+    nlon = thetalb.shape[1]
+    box = _get_box_area_any_order(lats, nlon) * np.where(lats > 0., 1., np.where(lats == 0., .5, 0.))
+    mbot = np.searchsorted(thlev, thetalb, side='left')
+    dthh = np.diff(thlevh)
+    for m in np.flatnonzero(thlev > np.nanmax(thetalb)):
+        valid = np.isfinite(q[m])
+        if not valid.any():
+            continue
+        w = np.where(valid, box[:, None], 0.)
+        bottom_fac = np.where(mbot == m, (thlevh[m + 1] - thetalb) / dthh[m], 1.0)
+        hem = {'area': w.sum(), 'mass': np.nansum(r[m] * bottom_fac * w), 'circ': np.nansum(zeta[m] * w)}
+        circ, area, mass = (res['bs' + v][:, m] for v in ('circ', 'area', 'mass'))
+        over_n = (circ >= hem['circ']) | (area > hem['area']) | (mass > hem['mass'])
+        over_s = (circ >= hem['circ']) | (area < hem['area']) | (mass < hem['mass'])
+        north = i0 + 1 + int(np.argmin(over_n[i0 + 1:]))     # first contour within the limits, each way
+        south = i0 - 1 - int(np.argmin(over_s[:i0][::-1]))
+        for v, whole in hem.items():
+            bs = res['bs' + v][:, m]
+            bs[i0 + 1:north] = bs[north]
+            bs[south + 1:i0] = bs[south]
+            bs[i0] = whole
+
+
 def _mirror_south(res, m, i0):
     '''
     South-pole caps on level m in the form _cut_at_contour expects: index k is the cap
@@ -587,6 +665,19 @@ def _equal_mass_levels(r, q, thetalb, thlev, thlevh, lats, qc_nh, qc_sh, n_bins)
             cn = np.linspace(0., 1e-12, n_bins + 1)
             cs = cn
         pv2d[:, m] = np.concatenate([-cs[:0:-1], cn])
+    return pv2d, nb
+
+
+def _fixed_levels(q, pvlevs):
+    '''As _equal_mass_levels, for the same contours pvlevs (ascending from 0) on every level; the
+    counts are the contours above 0 that are below the level's PV extreme (the non-empty ones).'''
+    pv2d = np.tile(np.concatenate([-pvlevs[:0:-1], pvlevs])[:, None], (1, len(q)))
+    nb = {hem: np.zeros(len(q), dtype=int) for hem in ('nh', 'sh')}
+    for m in range(len(q)):
+        qv = q[m][np.isfinite(q[m])]
+        if qv.size:
+            nb['nh'][m] = np.sum(pvlevs[1:] < qv.max())
+            nb['sh'][m] = np.sum(pvlevs[1:] < -qv.min())
     return pv2d, nb
 
 
