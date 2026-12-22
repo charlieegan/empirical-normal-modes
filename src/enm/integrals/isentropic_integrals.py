@@ -22,9 +22,10 @@ method='sorted', with no polar modification), on every isentropic level and for 
      circulation goes to the region between PV 0 and the first contour (_cut_at_contour). Mass and
      circulation are conserved on every level.
 
-With low_pv='hemisphere' the contours next to PV 0 are then changed as in the IDL code
+By default (low_pv='hemisphere') the contours next to PV 0 are then changed as in the IDL code
 (_low_pv_hemisphere), so that the PV-0 contour is the equator rather than the edge of the
-positive-PV air. By default (low_pv='contours') they are the integrals over q > c, like the others.
+positive-PV air and no contour encloses more circulation than its hemisphere. With low_pv='contours'
+they are the integrals over q > c, like the others.
 
 Every integral covers the whole sphere: for each contour c the integrals are taken over the points
 with q > c, the lowest entry being the whole finite-PV layer, and the south-pole contours (q <= -c)
@@ -109,7 +110,7 @@ for _hem, _pole in (('nh', 'north'), ('sh', 'south')):
 
 
 def get_bgs_input(ds_der, physical_params=None, n_bins=None, qc_bottom=QC_BOTTOM, qc_smooth=3., cut=True,
-                  pvlevs=None, low_pv='contours'):
+                  pvlevs=None, low_pv='hemisphere'):
     '''
     Background-state input (full sphere) from apply_isentropic_interpolation's output (ds_der),
     by the method in the module docstring.
@@ -134,13 +135,14 @@ def get_bgs_input(ds_der, physical_params=None, n_bins=None, qc_bottom=QC_BOTTOM
              and, with the sign changed, for the south pole, in place of the equal-mass ones (n_bins
              is then len(pvlevs) - 1). Needs cut=False. Contours at or beyond a level's PV extreme
              are empty: their pvlev_th is NaN and n_bins_* counts the others.
-    low_pv : the contours next to PV 0. 'contours' (default): the integrals over q > c, as for all
-             the others. 'hemisphere': as in the IDL code, on every level that is above the ground
+    low_pv : the contours next to PV 0. 'hemisphere' (default): as in the IDL code, on every level that is above the ground
              everywhere, the PV-0 contour gets the area, mass and circulation of the whole northern
              hemisphere (so the circulation gives the zonal-mean wind at the equator), and the
              contours of either pole that enclose more circulation than the pole's hemisphere are
              given the values of the first one that does not (_low_pv_hemisphere). The PV values
-             of the contours (pvlev_th) are unchanged.
+             of the contours (pvlev_th) are unchanged. Without it, air with PV of the other sign
+             in the tropical upper stratosphere (ERA5) removes the equatorial easterlies from the
+             background state. 'contours': the integrals over q > c, as for all the others.
 
     Returns
     -------
