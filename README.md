@@ -34,8 +34,10 @@ The code that reproduces the IDL (`backwa_pvinv_nbs.pro`) is in `enm.legacy`:
 | `get_bgs_input_idl` | NH-only integrals matching the IDL "bs_" files (`legacy/isentropic_integrals_idl.py`) |
 | `get_bgs_input_full_sphere_idl` | full-sphere integrals with fixed PV levels and the IDL's near-pole spike chop (`legacy/idl_spike_chop.py`), the "old implementation" |
 
-The tests that compare with IDL output (`tests/interpolation/*_against_legacy_*`,
-`tests/integrals/test_integrals_against_legacy_*`) use these legacy functions.
+The tests (`tests/`, run with `python -m pytest tests`) cover the default pipeline only (reading,
+sorted/PCHIP interpolation, `get_bgs_input`), on one LC2 and one ERA (TRADV) time read from
+`/storage`; they are skipped where the data are not available (directories set by the environment
+variables `LC_DIR` and `TRADV_DIR`). The legacy functions are not tested.
 `figures_scripts/implementation_paper/compute_mlm_2010012218_equalmass.py` computes the NH MLM state
 with the default pipeline, or, with `--legacy`, with the old implementation.
 

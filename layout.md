@@ -28,11 +28,9 @@ empirical-normal-modes/                     <- GitHub repo root
 │           └── src/
 │               └── isentropic_interp.cpp
 └── tests/
-    ├── io/
-    |   └──test_io.py
-    ├── interpolation/
-    |   └──test_interpolation.py
-    ├── integrals/
-    ├── background/
+    ├── conftest.py                     <- data fixtures (skipped without /storage)
+    ├── test_io.py
+    ├── test_interpolation.py
+    ├── test_integrals.py
     ├── wave_activity/
     └── modes/
